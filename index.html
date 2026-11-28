@@ -5227,9 +5227,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
   function autoNotation(key, steps) {
     const match = key.trim().match(/^([A-G][#b♯♭]?)\s*(major|maj|minor|min|m)?$/i);
-    const root = match ? match[1].replace('♯', '#').replace('♭', 'b') : 'C';
-    const minor = match && /^(minor|min|m)$/.test(match[2] || '');
-    const majorPitch = ((NOTE_VALUES[root] ?? 0) + steps + (minor ? 3 : 0) + 24) % 12;
+    const root = match ? match[1][0].toUpperCase() + match[1].slice(1).replace('♯', '#').replace('♭', 'b') : 'C';
+    const minor = match && /^(minor|min|m)$/i.test(match[2] || '');
+    const pitch = (NOTE_VALUES[root] ?? 0) + steps + (minor ? 3 : 0);
+    const majorPitch = ((pitch % 12) + 12) % 12;
     return [1, 3, 5, 8, 10].includes(majorPitch) || (majorPitch === 6 && root.includes('b')) ? 'flat' : 'sharp';
   }
 
@@ -5266,7 +5267,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         if (directiveName === 'title' || directiveName === 't' || directiveName === 'subtitle' || directiveName === 'st') return '';
         if (directiveName === 'comment' || directiveName === 'c') return '<div class="cw-comment cw-directive-line">' + renderTempoAwareComment(val, formatOptions) + '</div>';
         if (directiveName === 'comment_italic' || directiveName === 'ci') return '<div class="cw-comment-italic cw-directive-line">' + renderTempoAwareComment(val, formatOptions) + '</div>';
-        if (directive.key === 'key' || directive.key === 'k') {
+        if (directiveName === 'key' || directiveName === 'k') {
           key = val;
           const parts = val.match(/^([A-G][#b♯♭]?)(.*)$/);
           return '<div class="cw-directive cw-directive-line">Key: ' + (parts ? renderChord(parts[1]) + escapeHtml(parts[2]) : escapeHtml(val)) + '</div>';
@@ -5291,11 +5292,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const hasChords = segments.some(function(seg) { return seg.chord !== null; });
       if (!hasChords) return '<div class="cw-plain-line">' + renderBarAwareText(line) + '</div>';
 
-
       return '<div class="cw-line">' + segments.map(function(seg) {
-        const chordHtml = seg.chord
-          ? (seg.chord.startsWith('*') ? escapeHtml(seg.chord.slice(1)) : renderBarAwareHtml(seg.chord.split(/(\s+|\|+)/).map(renderChord).join('')))
-          : '';
+        let chordHtml = '';
+        if (seg.chord && seg.chord.startsWith('*')) {
+          chordHtml = escapeHtml(seg.chord.slice(1));
+        } else if (seg.chord) {
+          // Keep spaces inside parenthesized chord suffixes.
+          const parts = seg.chord.match(/(?:\([^)]*\)|[^\s|()])+|[\s|]+|[()]/g);
+          chordHtml = renderBarAwareHtml(parts.map(renderChord).join(''));
+        }
         const displayLyricText = seg.text || '​';
         return [
           '<div class="cw-segment">',
@@ -5608,7 +5613,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     let lastSongNoteTriggerAt = 0;
     let lastSongNoteTriggerKey = '';
     let noteCreateMode = false;
-    let sheetTwoFingerTap = null;
+    let sheetTap = null;
     let sheetTouchClickSuppressUntil = 0;
     let activeNoteDrag = null;
     let activeNoteResize = null;
@@ -5647,8 +5652,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     const NOTE_FONT_SIZE_LEVEL_DEFAULT = 2;
     const NOTE_FONT_SIZE_FACTORS = [0.64, 0.82, 1.0, 1.1, 1.18];
     const SHEET_AUTOSCROLL_TOGGLE_SUPPRESS_MS = 260;
-    const TWO_FINGER_TAP_MAX_MS = 350;
-    const TWO_FINGER_TAP_MOVE_PX = 10;
+    const SHEET_TOUCH_CLICK_SUPPRESS_MS = 500;
+    const SHEET_TAP_MAX_MS = 350;
+    const SHEET_TAP_MOVE_PX = 10;
     const AUTOSCROLL_REFERENCE_OFFSET_PX = 100;
     const KEYBOARD_PAGE_SCROLL_FACTOR = 0.9;
     const KEYBOARD_LINE_STEP_FALLBACK_PX = 44;
@@ -5795,7 +5801,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       manualScrollSession.lastMotionAt = safeNow;
       manualScrollSession.moved = true;
       exactScrollTop = currentTop;
-      suppressNextSheetAutoScrollToggle();
       if (!App || !App.state || App.state.page !== 'view' || !App.state.scroll || !App.state.scroll.isPlaying) return;
       const observedGeometry = observedScrollGeometrySnapshot || createObservedGeometrySnapshot(getGeometry());
       if (observedGeometry) {
@@ -6035,9 +6040,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       exactScrollTop = currentTop;
       // Compare against the last position actually written, not an event timeout.
       if (isDraggingMarker || keyboardScrollRafId || activeNoteDrag || activeNoteResize) return;
-      if (App && App.state && App.state.page === 'view') {
-        maybeCaptureObservedScrollDuration();
-      }
       if (!manualScrollSession && Math.abs(delta) < 0.01) return;
       now = typeof now === 'number' ? now : performance.now();
       if (!manualScrollSession && App && App.state && App.state.page === 'view' &&
@@ -6086,9 +6088,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
       const clampedStartTop = Math.max(0, Math.min(observedGeometry.targetEndScrollTop, Number(startTop) || 0));
       const remainingDistance = Math.max(0, observedGeometry.targetEndScrollTop - clampedStartTop);
-      const basePixelsPerSecond = observedGeometry.travelDistance > 0
-        ? (observedGeometry.travelDistance / Math.max(1, App && App.state && App.state.scroll ? App.state.scroll.durationSec : 1))
-        : 0;
+      const basePixelsPerSecond = observedGeometry.rangeDistance / Math.max(1, App.state.scroll.durationSec);
       const effectivePixelsPerSecond = Math.max(0.0001, basePixelsPerSecond * getEffectiveScrollSpeedMult());
       autoscrollSegmentStartTop = clampedStartTop;
       autoscrollSegmentEndTop = observedGeometry.targetEndScrollTop;
@@ -6168,7 +6168,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       if (!geometry || !geometry.scrollTarget) return null;
       const maxScrollTop = getMaxScrollTop(geometry.scrollTarget);
       const startScrollTop = Math.max(0, Math.min(maxScrollTop, exactScrollTop));
-      const targetEndScrollTop = Math.max(startScrollTop, Math.min(maxScrollTop, Math.max(0, geometry.endY - geometry.viewportHeight + AUTOSCROLL_REFERENCE_OFFSET_PX)));
+      const rangeStartScrollTop = clampScrollTop(geometry.scrollTarget, geometry.startY - AUTOSCROLL_REFERENCE_OFFSET_PX);
+      const targetEndScrollTop = clampScrollTop(geometry.scrollTarget, geometry.endY - geometry.viewportHeight + AUTOSCROLL_REFERENCE_OFFSET_PX);
+      // The configured duration applies to the marker range, even after a layout refresh.
+      const rangeDistance = Math.max(0, targetEndScrollTop - rangeStartScrollTop);
       const travelDistance = Math.max(0, targetEndScrollTop - startScrollTop);
       return {
         scrollTarget: geometry.scrollTarget,
@@ -6178,18 +6181,19 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         maxScrollTop: maxScrollTop,
         startScrollTop: startScrollTop,
         targetEndScrollTop: targetEndScrollTop,
+        rangeDistance: rangeDistance,
         travelDistance: travelDistance,
         captureThresholdScrollTop: startScrollTop + (travelDistance * 0.9)
       };
     }
 
-    function maybeCaptureObservedScrollDuration() {
+    function maybeCaptureObservedScrollDuration(previousTop) {
       if (!App || !App.state || !App.state.scroll) return;
       if (App._viewerRerenderInProgress) return;
       if (!observedScrollSessionStartAt || observedScrollCaptured) return;
       const geometry = observedScrollGeometrySnapshot;
       if (!geometry || geometry.travelDistance <= 0) return;
-      if (!(exactScrollTop >= geometry.captureThresholdScrollTop)) return;
+      if (previousTop >= geometry.captureThresholdScrollTop || exactScrollTop < geometry.captureThresholdScrollTop) return;
       const elapsedMs = Math.max(0, performance.now() - observedScrollSessionStartAt);
       const observedDurationSec = Math.max(1, Math.round((elapsedMs / 1000) / 0.9));
       observedScrollCaptured = true;
@@ -7946,7 +7950,8 @@ function loadCurrentSongNotes(options) {
         els.sheetStage.addEventListener('touchmove', trackSheetTouchMovement, { passive: true });
         els.sheetStage.addEventListener('touchend', handleSheetTouchEnd, { passive: false });
         els.sheetStage.addEventListener('touchcancel', function() {
-          sheetTwoFingerTap = null;
+          if (sheetTap) sheetTouchClickSuppressUntil = performance.now() + SHEET_TOUCH_CLICK_SUPPRESS_MS;
+          sheetTap = null;
         }, { passive: true });
         els.sheetStage.addEventListener('pointerdown', function(event) {
           handleSheetPointerDown(event);
@@ -8110,6 +8115,11 @@ function loadCurrentSongNotes(options) {
         return;
       }
 
+      if (App._viewerRerenderInProgress) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
       let observedGeometry = observedScrollGeometrySnapshot;
       const activeScrollTarget = getScrollTarget();
       if (observedGeometry && observedGeometry.scrollTarget &&
@@ -8123,10 +8133,6 @@ function loadCurrentSongNotes(options) {
       if (!observedGeometry) {
         const geometry = getGeometry();
         if (!geometry || !geometry.scrollTarget) {
-          if (App && App._viewerRerenderInProgress) {
-            rafId = requestAnimationFrame(tick);
-            return;
-          }
           pauseAutoScroll();
           return;
         }
@@ -8134,8 +8140,8 @@ function loadCurrentSongNotes(options) {
         if (observedGeometry) observedScrollGeometrySnapshot = observedGeometry;
       }
 
-      if (!observedGeometry || !observedGeometry.scrollTarget || observedGeometry.travelDistance <= 0) {
-        maybeCaptureObservedScrollDuration();
+      if (!observedGeometry || !observedGeometry.scrollTarget ||
+          observedGeometry.rangeDistance <= 0 || observedGeometry.travelDistance <= 0) {
         App.state.scroll.isPlaying = false;
         hasStarted = false;
         clearManualScrollIntent();
@@ -8167,14 +8173,14 @@ function loadCurrentSongNotes(options) {
         return;
       }
 
-      setProgrammaticScrollTop(
-        scrollTarget,
-        Math.min(autoscrollSegmentEndTop, nextTop)
-      );
-      maybeCaptureObservedScrollDuration();
+      // A manual scroll can carry the pane past E; finish there without pulling it back.
+      if (exactScrollTop < autoscrollSegmentEndTop) {
+        const previousTop = exactScrollTop;
+        setProgrammaticScrollTop(scrollTarget, nextTop);
+        maybeCaptureObservedScrollDuration(previousTop);
+      }
 
       if (progress >= 1 || exactScrollTop >= autoscrollSegmentEndTop) {
-        maybeCaptureObservedScrollDuration();
         App.state.scroll.isPlaying = false;
         hasStarted = false;
         clearManualScrollIntent();
@@ -8212,18 +8218,20 @@ function loadCurrentSongNotes(options) {
 
     function handleSheetTouchStart(event) {
       const touches = Array.from(event.touches);
-      if (touches.length === 1 || (!sheetTwoFingerTap && touches.length === 2)) {
-        sheetTwoFingerTap = {
+      if (touches.length === 1 || (!sheetTap && touches.length === 2)) {
+        const scrollTarget = getScrollTarget();
+        sheetTap = {
           stage: event.currentTarget,
           startedAt: performance.now(),
-          scrollTarget: getScrollTarget(),
-          scrollTop: getScrollTop(getScrollTarget()),
+          scrollTarget: scrollTarget,
+          scrollTop: getScrollTop(scrollTarget),
+          interruptingScroll: !!(manualScrollSession && manualScrollSession.moved),
           points: [],
           cancelled: false,
           releasing: false
         };
       }
-      const tap = sheetTwoFingerTap;
+      const tap = sheetTap;
       if (!tap) return;
       if (touches.length > 2 || tap.releasing) tap.cancelled = true;
       touches.forEach(function(touch) {
@@ -8235,33 +8243,43 @@ function loadCurrentSongNotes(options) {
         }
         tap.points.push({ id: touch.identifier, x: touch.clientX, y: touch.clientY });
       });
-      if (tap.points.length >= 2) sheetTouchClickSuppressUntil = performance.now() + 500;
+      if (tap.points.length >= 2) sheetTouchClickSuppressUntil = performance.now() + SHEET_TOUCH_CLICK_SUPPRESS_MS;
       trackSheetTouchMovement(event);
     }
 
     function trackSheetTouchMovement(event) {
-      const tap = sheetTwoFingerTap;
+      const tap = sheetTap;
       if (!tap) return;
-      if (performance.now() - tap.startedAt > TWO_FINGER_TAP_MAX_MS ||
-          getScrollTarget() !== tap.scrollTarget ||
-          Math.abs(getScrollTop(tap.scrollTarget) - tap.scrollTop) > 2) tap.cancelled = true;
+      if (performance.now() - tap.startedAt > SHEET_TAP_MAX_MS ||
+          getScrollTarget() !== tap.scrollTarget) tap.cancelled = true;
       Array.from(event.touches).concat(Array.from(event.changedTouches)).forEach(function(touch) {
         const point = tap.points.find(function(point) { return point.id === touch.identifier; });
-        if (!point || Math.hypot(touch.clientX - point.x, touch.clientY - point.y) > TWO_FINGER_TAP_MOVE_PX) {
+        if (!point || Math.hypot(touch.clientX - point.x, touch.clientY - point.y) > SHEET_TAP_MOVE_PX) {
           tap.cancelled = true;
         }
       });
     }
 
     function handleSheetTouchEnd(event) {
-      const tap = sheetTwoFingerTap;
+      const tap = sheetTap;
       if (!tap) return;
       trackSheetTouchMovement(event);
       tap.releasing = true;
-      if (tap.points.length >= 2) sheetTouchClickSuppressUntil = performance.now() + 500;
+      sheetTouchClickSuppressUntil = performance.now() + SHEET_TOUCH_CLICK_SUPPRESS_MS;
       if (event.touches.length) return;
-      sheetTwoFingerTap = null;
-      if (tap.cancelled || tap.points.length !== 2) return;
+      sheetTap = null;
+      if (tap.cancelled) return;
+      const scrolled = Math.abs(getScrollTop(tap.scrollTarget) - tap.scrollTop) > 2;
+      if (tap.points.length === 1) {
+        // A fresh tap can pause playback while the previous swipe is settling.
+        if (scrolled && !tap.interruptingScroll) return;
+        if (toggleAutoScrollFromSheet(event)) {
+          if (event.cancelable) event.preventDefault();
+          if (manualScrollSession && !manualScrollSession.moved) clearManualScrollIntent();
+        }
+        return;
+      }
+      if (tap.points.length !== 2 || scrolled) return;
       if (event.cancelable) event.preventDefault();
       clearActiveNoteInteraction();
       toggleNoteCreateMode(false);
@@ -8321,18 +8339,18 @@ function loadCurrentSongNotes(options) {
     }
 
     function toggleAutoScrollFromSheet(event) {
-      if (performance.now() < sheetTouchClickSuppressUntil) return;
+      const compatibilityClick = event && event.type === 'click' &&
+        event.pointerType !== 'mouse' && event.sourceCapabilities?.firesTouchEvents !== false;
+      if (compatibilityClick && (performance.now() < sheetTouchClickSuppressUntil ||
+          (manualScrollSession && manualScrollSession.moved))) return;
       if (isDraggingMarker || noteCreateMode) return;
-      if (manualScrollSession && manualScrollSession.moved) {
-        suppressNextSheetAutoScrollToggle();
-        return;
-      }
       if (shouldSuppressSheetAutoScrollToggle()) return;
       if (event && event.target && event.target.closest && event.target.closest('.autoscroll-marker')) return;
       if (event && event.target && event.target.closest && event.target.closest('.viewer-note-ui')) return;
       if (event && event.target && event.target.closest && event.target.closest('.cw-tempo-sound-btn')) return;
       blurActiveControlFromSheet(event);
       toggleAutoScroll();
+      return true;
     }
 
     function setMarkerPercent(which, percent, options) {
