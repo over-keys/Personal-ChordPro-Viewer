@@ -5822,9 +5822,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           manualScrollSettleRafId = 0;
           return;
         }
-        const scrollTarget = syncManualScrollSessionTarget(now);
-        const currentTop = getScrollTop(scrollTarget);
-        recordManualScrollPosition(currentTop, now);
+        handleScrollPositionChange(null, now);
         if ((now - manualScrollSession.lastMotionAt) >= MANUAL_SCROLL_SETTLE_MS) {
           manualScrollSettleRafId = 0;
           finishManualScrollSession();
@@ -6040,6 +6038,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       exactScrollTop = currentTop;
       // Compare against the last position actually written, not an event timeout.
       if (isDraggingMarker || keyboardScrollRafId || activeNoteDrag || activeNoteResize) return;
+      if (observedScrollGeometrySnapshot?.scrollTarget === scrollTarget) {
+        maybeCaptureObservedScrollDuration(previousTop);
+      }
       if (!manualScrollSession && Math.abs(delta) < 0.01) return;
       now = typeof now === 'number' ? now : performance.now();
       if (!manualScrollSession && App && App.state && App.state.page === 'view' &&
@@ -6183,12 +6184,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         targetEndScrollTop: targetEndScrollTop,
         rangeDistance: rangeDistance,
         travelDistance: travelDistance,
-        captureThresholdScrollTop: startScrollTop + (travelDistance * 0.9)
+        captureThresholdScrollTop: rangeStartScrollTop + (rangeDistance * 0.9)
       };
     }
 
     function maybeCaptureObservedScrollDuration(previousTop) {
-      if (!App || !App.state || !App.state.scroll) return;
+      if (!App || !App.state || App.state.page !== 'view' || !App.state.scroll) return;
       if (App._viewerRerenderInProgress) return;
       if (!observedScrollSessionStartAt || observedScrollCaptured) return;
       const geometry = observedScrollGeometrySnapshot;
